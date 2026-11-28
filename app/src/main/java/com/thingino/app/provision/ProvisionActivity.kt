@@ -6,6 +6,7 @@ import com.thingino.app.BuildConfig
 import android.Manifest
 import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
+import android.bluetooth.BluetoothManager
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.os.Build
@@ -17,6 +18,8 @@ import android.view.View
 import android.view.animation.AccelerateDecelerateInterpolator
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.RadioButton
 import android.widget.RadioGroup
 import androidx.activity.result.contract.ActivityResultContracts
@@ -28,8 +31,11 @@ import androidx.lifecycle.lifecycleScope
 import androidx.webkit.WebViewAssetLoader
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.card.MaterialCardView
+import com.thingino.app.provision.atbm.AtbmBleProvisioner
 import com.thingino.app.databinding.ActivityProvisionBinding
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.util.TimeZone
@@ -55,6 +61,11 @@ class ProvisionActivity : AppCompatActivity() {
      * released, and nothing typed afterwards can reach it.
      */
     private var provisioned = false
+
+    // BLE setup (ATBM6461): the selected camera, if any.
+    private var bleProvisioner: AtbmBleProvisioner? = null
+    private var bleAddress: String? = null
+    private val bleRows = LinkedHashMap<String, MaterialCardView>()
     private var previewLoaded = false
 
     /**
@@ -113,6 +124,13 @@ class ProvisionActivity : AppCompatActivity() {
         pendingPermission = null
     }
 
+    private val blePermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { granted ->
+        if (granted.values.all { it }) scanBle()
+        else warn("Bluetooth permission is required.")
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityProvisionBinding.inflate(layoutInflater)
@@ -124,6 +142,7 @@ class ProvisionActivity : AppCompatActivity() {
 
         portalWifi = PortalWifi(this)
         discovery = CameraDiscovery(this)
+        bleProvisioner = AtbmBleProvisioner(this)
         savedNetworks = SecretStore(this, SecretStore.Kind.NETWORKS)
         savedRootPasswords = SecretStore(this, SecretStore.Kind.ROOT_PASSWORDS)
 
@@ -147,6 +166,7 @@ class ProvisionActivity : AppCompatActivity() {
         binding.findButton.setOnClickListener { findCamera() }
         binding.provisionButton.setOnClickListener { provision() }
         binding.discoverButton.setOnClickListener { discoverOnNetwork() }
+        binding.bleScanButton.setOnClickListener { onBleScanClick() }
         binding.settingsButton.setOnClickListener { showSettingsDialog() }
 
         binding.ssidSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
@@ -313,6 +333,10 @@ class ProvisionActivity : AppCompatActivity() {
     }
 
     private fun provision() = lifecycleScope.launch {
+        if (bleAddress != null) {
+            provisionBle()
+            return@launch
+        }
         val c = client ?: run {
             warn("Not connected to a camera yet.")
             return@launch
@@ -1107,6 +1131,137 @@ class ProvisionActivity : AppCompatActivity() {
             binding.pubkeyInput, binding.pubkeyPickButton,
             binding.timezoneSpinner, binding.apModeSwitch, binding.deviceHeader,
         ).forEach { it.isEnabled = enabled }
+    }
+
+
+    // ---- Bluetooth setup (ATBM6461) --------------------------------------
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    private fun onBleScanClick() {
+        val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        } else {
+            arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        }
+        val missing = perms.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isNotEmpty()) {
+            blePermissionLauncher.launch(missing.toTypedArray())
+            return
+        }
+        @Suppress("DEPRECATION")
+        val adapter = getSystemService(BluetoothManager::class.java)?.adapter
+        @Suppress("DEPRECATION")
+        if (adapter == null || !adapter.isEnabled) {
+            warn("Bluetooth is off.")
+            return
+        }
+        scanBle()
+    }
+
+    private fun scanBle() {
+        bleAddress = null
+        bleRows.clear()
+        binding.bleDeviceList.removeAllViews()
+        binding.bleStatusText.text = "scanning for cameras\u2026"
+        log("Bluetooth scan started (15 s).")
+        val started = bleProvisioner?.scan({ name, address, rssi ->
+            runOnUiThread { addBleDevice(name, address, rssi) }
+        }, 15) ?: false
+        if (!started) {
+            binding.bleStatusText.text = "cannot start scan (Bluetooth off?)"
+            return
+        }
+        lifecycleScope.launch {
+            delay(15_500)
+            val n = bleRows.size
+            binding.bleStatusText.text = if (n == 0) {
+                "no cameras found \u2014 is the camera in setup mode?"
+            } else {
+                "found $n camera(s) \u2014 select one, then Provision"
+            }
+        }
+    }
+
+    private fun addBleDevice(name: String?, address: String, rssi: Int) {
+        val label = name ?: "(no name)"
+        bleRows[address]?.let { row ->
+            (row.getChildAt(0) as? TextView)?.text = "$label\n$address  \u00b7  $rssi dBm"
+            return
+        }
+        val row = MaterialCardView(this).apply {
+            radius = dp(10).toFloat()
+            strokeWidth = dp(1)
+            strokeColor = android.graphics.Color.LTGRAY
+            setContentPadding(dp(12), dp(10), dp(12), dp(10))
+            setOnClickListener { selectBleDevice(address) }
+            addView(TextView(this@ProvisionActivity).apply {
+                text = "$label\n$address  \u00b7  $rssi dBm"
+                textSize = 14f
+            })
+        }
+        bleRows[address] = row
+        binding.bleDeviceList.addView(row, LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(6) })
+        if (bleAddress == null) selectBleDevice(address)
+        log("Bluetooth: $label $address ($rssi dBm)")
+    }
+
+    private fun selectBleDevice(address: String) {
+        bleAddress = address
+        val on = ContextCompat.getColor(this, R.color.primary)
+        val off = android.graphics.Color.LTGRAY
+        bleRows.forEach { (addr, row) -> row.strokeColor = if (addr == address) on else off }
+        binding.bleStatusText.text = "selected $address"
+        setProvisionLive(!provisioned)
+    }
+
+    private fun provisionBle() {
+        val address = bleAddress ?: return
+        val ssid = binding.ssidInput.text.toString().trim()
+        val typed = binding.passInput.text.toString()
+        val pass = if (typed.isEmpty()) selectedSavedPassword.orEmpty() else typed
+        if (ssid.isEmpty()) {
+            warn("Enter the network name the camera should join.")
+            return
+        }
+        if (pass.isEmpty()) {
+            warn("Enter the passphrase for $ssid.")
+            return
+        }
+        busy(true, "Sending credentials over Bluetooth\u2026")
+        bleProvisioner?.provision(address, ssid, pass, "en", "US",
+            object : AtbmBleProvisioner.Listener {
+                override fun onLog(message: String) {
+                    runOnUiThread {
+                        log(message)
+                        binding.bleStatusText.text = message
+                    }
+                }
+
+                override fun onResult(success: Boolean, message: String) {
+                    runOnUiThread {
+                        busy(false, null)
+                        binding.bleStatusText.text = message
+                        if (success) {
+                            log("Bluetooth: $message")
+                            setStatus(
+                                "Credentials sent over Bluetooth. The camera should join $ssid.",
+                                R.color.on_surface
+                            )
+                            provisioned = true
+                            setFormEnabled(false)
+                        } else {
+                            fail(Exception(message))
+                        }
+                        setProvisionLive(!provisioned && bleAddress != null)
+                    }
+                }
+            })
     }
 
     private fun setStatus(text: String, colorRes: Int) {
