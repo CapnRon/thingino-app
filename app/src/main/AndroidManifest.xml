@@ -75,15 +75,6 @@
             android:name=".provision.ProvisionActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize" />
-        <activity
-            android:name=".provision.atbm.AtbmProvisionActivity"
-            android:exported="true"
-            android:label="BLE setup">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
 
     </application>
 </manifest>

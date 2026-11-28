@@ -8,21 +8,20 @@ import android.bluetooth.BluetoothGattDescriptor
 import android.bluetooth.BluetoothManager
 import android.bluetooth.BluetoothProfile
 import android.bluetooth.le.ScanCallback
-import android.bluetooth.le.ScanFilter
 import android.bluetooth.le.ScanResult
 import android.bluetooth.le.ScanSettings
 import android.content.Context
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
-import android.os.ParcelUuid
 import java.util.UUID
 
 /**
  * BLE SmartConfig provisioning for the ATBM6461 (service 0xFAC1).
  *
- * The camera must be in its fresh/unprovisioned state and advertising the
- * smart-config application ("AltoBeam"); see docs/ATBM6461-BLE.md.
+ * Two phases so the UI can show feedback:
+ *   scan()      - reports nearby cameras (name/address/RSSI) while scanning
+ *   provision() - connects to one address and sends the recovered frames
  */
 @SuppressLint("MissingPermission")
 class AtbmBleProvisioner(private val context: Context) {
@@ -31,21 +30,20 @@ class AtbmBleProvisioner(private val context: Context) {
         val SERVICE: UUID = UUID.fromString("0000fac1-0000-1000-8000-00805f9b34fb")
         val WRITE: UUID = UUID.fromString("0000fac2-0000-1000-8000-00805f9b34fb")
         val NOTIFY: UUID = UUID.fromString("0000fac3-0000-1000-8000-00805f9b34fb")
-        private const val SCAN_TIMEOUT_MS = 15_000L
-        private const val CONNECT_TIMEOUT_MS = 15_000L
-        private const val FRAME_GAP_MS = 150L
-        // Advertised while the smart-config app is running (the GATT service
-        // itself is 0xFAC1; the advertisement uses a different UUID set).
+        private val CCCD: UUID = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+        // Advertised while ble_smart_cfg runs (the GATT service itself is FAC1).
         private val ADVERTISED: Set<UUID> = setOf(
             UUID.fromString("0000bbb0-0000-1000-8000-00805f9b34fb"),
             UUID.fromString("0000bbb1-0000-1000-8000-00805f9b34fb"),
             UUID.fromString("0000ccc0-0000-1000-8000-00805f9b34fb"),
             UUID.fromString("0000ddd0-0000-1000-8000-00805f9b34fb"),
         )
+        private const val FRAME_GAP_MS = 150L
+        private const val CONNECT_TIMEOUT_MS = 20_000L
     }
 
     interface Listener {
-        fun onStatus(message: String)
+        fun onLog(message: String)
         fun onResult(success: Boolean, message: String)
     }
 
@@ -58,62 +56,74 @@ class AtbmBleProvisioner(private val context: Context) {
     private var listener: Listener? = null
     private var done = false
     private var connected = false
+    private var scanner: android.bluetooth.le.BluetoothLeScanner? = null
+    private var scanCallback: ScanCallback? = null
 
-    fun start(ssid: String, psk: String, language: String, region: String, l: Listener) {
+    fun scan(onDevice: (name: String?, address: String, rssi: Int) -> Unit,
+             seconds: Long = 15): Boolean {
+        val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
+            ?: return false
+        if (!adapter.isEnabled) return false
+        val sc = adapter.bluetoothLeScanner ?: return false
+        scanner = sc
+        val settings = ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+            .build()
+        val cb = object : ScanCallback() {
+            override fun onScanResult(callbackType: Int, result: ScanResult) {
+                val name = result.scanRecord?.deviceName ?: result.device.name
+                val uuids = result.scanRecord?.serviceUuids?.map { it.uuid } ?: emptyList()
+                val isCamera = (name != null && name.equals("AltoBeam", ignoreCase = true)) ||
+                    uuids.any { it == SERVICE || ADVERTISED.contains(it) }
+                if (isCamera) onDevice(name, result.device.address, result.rssi)
+            }
+        }
+        scanCallback = cb
+        sc.startScan(null, settings, cb)
+        handler.postDelayed({ stopScan() }, seconds * 1000)
+        return true
+    }
+
+    fun stopScan() {
+        val cb = scanCallback ?: return
+        scanCallback = null
+        try {
+            scanner?.stopScan(cb)
+        } catch (_: Exception) {
+        }
+        scanner = null
+    }
+
+    fun provision(address: String, ssid: String, psk: String,
+                  language: String = "en", region: String = "US",
+                  l: Listener) {
         listener = l
+        done = false
+        stopScan()
         val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter
         if (adapter == null || !adapter.isEnabled) {
             finish(false, "Bluetooth is off")
             return
         }
-        val scanner = adapter.bluetoothLeScanner
-        if (scanner == null) {
-            finish(false, "No BLE scanner available")
+        val device = try {
+            adapter.getRemoteDevice(address)
+        } catch (e: IllegalArgumentException) {
+            finish(false, "invalid address")
             return
         }
         frames = AtbmSmartConfig.buildFrames(ssid, psk, language, region)
-        l.onStatus("scanning for an ATBM6461 in setup mode (AltoBeam)\u2026")
-        val settings = ScanSettings.Builder()
-            .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
-            .build()
-        // No service filter: the advertisement uses bbb0/bbb1/ccc0/ddd0 while
-        // the provisioning GATT service is 0xFAC1, and the demo app uses a
-        // different name. Match by name or by any of the advertised UUIDs.
-        scanner.startScan(null, settings, scanCallback)
+        index = 0
+        acks = 0
+        connected = false
+        l.onLog("connecting to $address\u2026")
         handler.postDelayed({
-            if (!done && gatt == null) {
-                scanner.stopScan(scanCallback)
-                finish(false, "camera not found - is it fresh and in setup mode?")
-            }
-        }, SCAN_TIMEOUT_MS)
-    }
-
-    private val scanCallback = object : ScanCallback() {
-        override fun onScanResult(callbackType: Int, result: ScanResult) {
-            if (done || gatt != null) return
-            val name = result.scanRecord?.deviceName ?: result.device.name
-            val uuids = result.scanRecord?.serviceUuids?.map { it.uuid } ?: emptyList()
-            val isCamera = (name != null && name.equals("AltoBeam", ignoreCase = true)) ||
-                uuids.any { it == SERVICE || ADVERTISED.contains(it) }
-            if (!isCamera) return
-            val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return
-            adapter.bluetoothLeScanner?.stopScan(this)
-            listener?.onStatus("found ${result.device.address} (${name ?: "?"}), connecting\u2026")
-            handler.postDelayed({
-                if (!done && !connected) {
-                    close()
-                    finish(false, "connection timed out")
-                }
-            }, CONNECT_TIMEOUT_MS)
-            gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                result.device.connectGatt(context, false, gattCallback, android.bluetooth.BluetoothDevice.TRANSPORT_LE)
-            } else {
-                result.device.connectGatt(context, false, gattCallback)
-            }
-        }
-
-        override fun onScanFailed(errorCode: Int) {
-            finish(false, "BLE scan failed (code $errorCode)")
+            if (!done && !connected) finish(false, "connection timed out")
+        }, CONNECT_TIMEOUT_MS)
+        gatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            device.connectGatt(context, false, gattCallback,
+                android.bluetooth.BluetoothDevice.TRANSPORT_LE)
+        } else {
+            device.connectGatt(context, false, gattCallback)
         }
     }
 
@@ -121,7 +131,7 @@ class AtbmBleProvisioner(private val context: Context) {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connected = true
-                listener?.onStatus("connected, discovering services\u2026")
+                listener?.onLog("connected, discovering services\u2026")
                 g.discoverServices()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connected = false
@@ -132,7 +142,7 @@ class AtbmBleProvisioner(private val context: Context) {
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             val service = g.getService(SERVICE)
             if (status != BluetoothGatt.GATT_SUCCESS || service == null) {
-                finish(false, "provisioning service not found")
+                finish(false, "provisioning service 0xFAC1 not found")
                 return
             }
             writeChar = service.getCharacteristic(WRITE)
@@ -141,8 +151,9 @@ class AtbmBleProvisioner(private val context: Context) {
                 finish(false, "provisioning characteristics missing")
                 return
             }
+            listener?.onLog("subscribing to status notifications\u2026")
             g.setCharacteristicNotification(notify, true)
-            val cccd = notify.getDescriptor(UUID.fromString("00002902-0000-1000-8000-00805f9b34fb"))
+            val cccd = notify.getDescriptor(CCCD)
             if (cccd != null) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     g.writeDescriptor(cccd, BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE)
@@ -153,11 +164,12 @@ class AtbmBleProvisioner(private val context: Context) {
                     g.writeDescriptor(cccd)
                 }
             }
-            listener?.onStatus("sending ${frames.size} frames\u2026")
+            listener?.onLog("sending ${frames.size} frames\u2026")
             handler.postDelayed({ writeNext() }, 300)
         }
 
-        override fun onCharacteristicWrite(g: BluetoothGatt, ch: BluetoothGattCharacteristic, status: Int) {
+        override fun onCharacteristicWrite(g: BluetoothGatt,
+                                           ch: BluetoothGattCharacteristic, status: Int) {
             if (status != BluetoothGatt.GATT_SUCCESS) {
                 finish(false, "write failed (status $status)")
                 return
@@ -166,14 +178,16 @@ class AtbmBleProvisioner(private val context: Context) {
             handler.postDelayed({ writeNext() }, FRAME_GAP_MS)
         }
 
-        override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic, value: ByteArray) {
+        override fun onCharacteristicChanged(g: BluetoothGatt,
+                                             ch: BluetoothGattCharacteristic, value: ByteArray) {
             acks++
+            listener?.onLog("ack ${acks}: ${value.joinToString(" ") { "%02x".format(it) }}")
         }
 
         @Deprecated("Deprecated in Java")
         override fun onCharacteristicChanged(g: BluetoothGatt, ch: BluetoothGattCharacteristic) {
-            @Suppress("DEPRECATION")
             acks++
+            listener?.onLog("ack $acks")
         }
     }
 
@@ -182,14 +196,14 @@ class AtbmBleProvisioner(private val context: Context) {
         val g = gatt ?: return
         val ch = writeChar ?: return
         if (index >= frames.size) {
-            listener?.onStatus("all frames sent ($acks ack(s)), camera is joining\u2026")
+            listener?.onLog("all frames sent ($acks ack(s))")
             handler.postDelayed({
-                finish(true, "credentials sent; the camera should appear on your Wi-Fi")
-            }, 3000)
+                finish(true, "credentials sent; the camera should join your Wi-Fi")
+            }, 2500)
             return
         }
         val frame = frames[index]
-        listener?.onStatus("frame ${index + 1}/${frames.size}")
+        listener?.onLog("frame ${index + 1}/${frames.size}")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             g.writeCharacteristic(ch, frame, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT)
         } else {

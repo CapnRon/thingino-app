@@ -315,6 +315,62 @@
         </LinearLayout>
     </com.google.android.material.card.MaterialCardView>
 
+    <!-- Bluetooth setup: for cameras whose Wi-Fi chip is configured over BLE.
+         Shares the SSID/password field above and the Provision button. -->
+    <com.google.android.material.card.MaterialCardView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginBottom="10dp"
+        app:cardElevation="2dp"
+        app:cardCornerRadius="8dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="Bluetooth setup"
+                android:textSize="16sp"
+                android:textColor="@color/on_surface_variant" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:text="Camera not showing a Wi-Fi hotspot? A factory-fresh camera can be set up over Bluetooth instead."
+                android:textSize="13sp"
+                android:textColor="@color/on_surface_variant" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/bleScanButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginTop="8dp"
+                android:text="Scan over Bluetooth"
+                style="@style/Widget.Thingino.Button.Outlined.Accent" />
+
+            <TextView
+                android:id="@+id/bleStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:text="idle"
+                android:textSize="13sp"
+                android:textColor="@color/on_surface_variant" />
+
+            <LinearLayout
+                android:id="@+id/bleDeviceList"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:orientation="vertical" />
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
     <!-- Device settings: the tappable-header-with-chevron pattern from the DFU
          app's release/custom-bootloader cards, but expanded on open rather than
          collapsed. Hostname and root password are part of the normal path here,
