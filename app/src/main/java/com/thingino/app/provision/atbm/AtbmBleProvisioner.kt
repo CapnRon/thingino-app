@@ -34,6 +34,14 @@ class AtbmBleProvisioner(private val context: Context) {
         private const val SCAN_TIMEOUT_MS = 15_000L
         private const val CONNECT_TIMEOUT_MS = 15_000L
         private const val FRAME_GAP_MS = 150L
+        // Advertised while the smart-config app is running (the GATT service
+        // itself is 0xFAC1; the advertisement uses a different UUID set).
+        private val ADVERTISED: Set<UUID> = setOf(
+            UUID.fromString("0000bbb0-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("0000bbb1-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("0000ccc0-0000-1000-8000-00805f9b34fb"),
+            UUID.fromString("0000ddd0-0000-1000-8000-00805f9b34fb"),
+        )
     }
 
     interface Listener {
@@ -64,14 +72,14 @@ class AtbmBleProvisioner(private val context: Context) {
             return
         }
         frames = AtbmSmartConfig.buildFrames(ssid, psk, language, region)
-        l.onStatus("scanning for an ATBM6461 in setup mode (0xFAC1)\u2026")
-        val filter = ScanFilter.Builder()
-            .setServiceUuid(ParcelUuid(SERVICE))
-            .build()
+        l.onStatus("scanning for an ATBM6461 in setup mode (AltoBeam)\u2026")
         val settings = ScanSettings.Builder()
             .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
             .build()
-        scanner.startScan(listOf(filter), settings, scanCallback)
+        // No service filter: the advertisement uses bbb0/bbb1/ccc0/ddd0 while
+        // the provisioning GATT service is 0xFAC1, and the demo app uses a
+        // different name. Match by name or by any of the advertised UUIDs.
+        scanner.startScan(null, settings, scanCallback)
         handler.postDelayed({
             if (!done && gatt == null) {
                 scanner.stopScan(scanCallback)
@@ -83,9 +91,14 @@ class AtbmBleProvisioner(private val context: Context) {
     private val scanCallback = object : ScanCallback() {
         override fun onScanResult(callbackType: Int, result: ScanResult) {
             if (done || gatt != null) return
+            val name = result.scanRecord?.deviceName ?: result.device.name
+            val uuids = result.scanRecord?.serviceUuids?.map { it.uuid } ?: emptyList()
+            val isCamera = (name != null && name.equals("AltoBeam", ignoreCase = true)) ||
+                uuids.any { it == SERVICE || ADVERTISED.contains(it) }
+            if (!isCamera) return
             val adapter = context.getSystemService(BluetoothManager::class.java)?.adapter ?: return
             adapter.bluetoothLeScanner?.stopScan(this)
-            listener?.onStatus("found ${result.device.address} (${result.scanRecord?.deviceName ?: "?"}), connecting\u2026")
+            listener?.onStatus("found ${result.device.address} (${name ?: "?"}), connecting\u2026")
             handler.postDelayed({
                 if (!done && !connected) {
                     close()
