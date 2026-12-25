@@ -19,12 +19,14 @@ package com.thingino.app.provision.atbm
  * chk = (totalLen + chunkIdx + sum(chunk14)) and 0xFF, chunk14 zero padded.
  * seq increments per packet, starting at 1.
  *
- * Chunk numbering depends on the MCU firmware. Septekon 1.0.9u1 reads the
- * password, language and region chunks numbered from 0 (oneBased = false).
- * Stock 1.0.6u7, as on Wansview A1 / ZRT cameras, reads only the 1-based SSID
- * chunk from that layout and leaves the rest empty ("word[] language[]
- * region[]", then "ble smart cfg err(0xF6)"), so the default numbers every
- * field from 1.
+ * Layout depends on the MCU firmware. Septekon 1.0.9u1 reads the password,
+ * language and region chunks numbered from 0 (oneBased = false).
+ * Stock 1.0.6u7, as on Wansview A1 / ZRT cameras (oneBased = true, default):
+ *  - password chunks are numbered from 1 (0-based parses as empty);
+ *  - language and region carry no chunk-index byte: the MCU reads their data
+ *    straight after the length byte (with an index byte it logged
+ *    "language[\x01e] region[\x01U]"). chk = (len + sum(data)) and 0xFF,
+ *    which equals the 0-based checksum.
  */
 object AtbmSmartConfig {
 
@@ -39,7 +41,6 @@ object AtbmSmartConfig {
     ): List<ByteArray> {
         val ssidIdxBase = 1
         val pwdIdxBase = if (oneBased) 1 else 0
-        val extraIdxBase = if (oneBased) 1 else 0
         val frames = ArrayList<ByteArray>()
         var seq = 1
 
@@ -59,11 +60,16 @@ object AtbmSmartConfig {
         }
         seq += fieldPacketCount(psk.toByteArray(Charsets.UTF_8))
 
-        for (f in fieldPackets(seq, language.toByteArray(Charsets.UTF_8), 4, extraIdxBase)) frames += f
-        seq += fieldPacketCount(language.toByteArray(Charsets.UTF_8))
-
-        for (f in fieldPackets(seq, region.toByteArray(Charsets.UTF_8), 5, extraIdxBase)) frames += f
-        seq += fieldPacketCount(region.toByteArray(Charsets.UTF_8))
+        for ((type, value) in listOf(4 to language, 5 to region)) {
+            val data = value.toByteArray(Charsets.UTF_8)
+            if (oneBased) {
+                frames += plainPacket(seq, data, type)
+                seq = inc(seq)
+            } else {
+                for (f in fieldPackets(seq, data, type, 0)) frames += f
+                seq += fieldPacketCount(data)
+            }
+        }
 
         frames += byteArrayOf(1, seq.toByte(), 0, 0xEE.toByte())
         return frames
@@ -96,6 +102,13 @@ object AtbmSmartConfig {
             seq = inc(seq)
         }
         return out
+    }
+
+    /** Short field without a chunk-index byte: [1, seq, chk, type, len, data]. */
+    private fun plainPacket(seq: Int, data: ByteArray, type: Int): ByteArray {
+        var sum = data.size
+        for (b in data) sum += b.toInt() and 0xFF
+        return byteArrayOf(1, seq.toByte(), (sum and 0xFF).toByte(), type.toByte(), data.size.toByte()) + data
     }
 
     private fun checksum(total: Int, idx: Int, chunk14: ByteArray): Byte {

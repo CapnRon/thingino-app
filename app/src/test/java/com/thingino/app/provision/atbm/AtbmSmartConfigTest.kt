@@ -31,7 +31,10 @@ class AtbmSmartConfigTest {
         AtbmSmartConfig.buildFrames("testnet", "testpass12", oneBased = false),
     )
 
-    /** Stock MCU 1.0.6u7 layout (every chunk numbered from 1), the default. */
+    /**
+     * Stock MCU 1.0.6u7 layout, the default: password chunks numbered from 1,
+     * language and region without a chunk-index byte.
+     */
     @Test
     fun oneBasedLayout() = check(
         listOf(
@@ -39,8 +42,8 @@ class AtbmSmartConfigTest {
             "01 02 0f 01 07 01 74 65 73 74 6e 65 74",
             "00 03 00 02",
             "01 04 e5 02 0a 01 74 65 73 74 70 61 73 73 31 32",
-            "01 05 d6 04 02 01 65 6e",
-            "01 06 ab 05 02 01 55 53",
+            "01 05 d5 04 02 65 6e",
+            "01 06 aa 05 02 55 53",
             "01 07 00 ee",
         ),
         AtbmSmartConfig.buildFrames("testnet", "testpass12"),
