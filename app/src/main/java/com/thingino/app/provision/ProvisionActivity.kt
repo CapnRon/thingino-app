@@ -1235,6 +1235,7 @@ class ProvisionActivity : AppCompatActivity() {
         }
         busy(true, "Sending credentials over Bluetooth\u2026")
         bleProvisioner?.provision(address, ssid, pass, "en", "US",
+            !binding.bleSeptekonCheck.isChecked,
             object : AtbmBleProvisioner.Listener {
                 override fun onLog(message: String) {
                     runOnUiThread {

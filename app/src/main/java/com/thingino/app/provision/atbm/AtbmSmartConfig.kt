@@ -18,6 +18,13 @@ package com.thingino.app.provision.atbm
  *
  * chk = (totalLen + chunkIdx + sum(chunk14)) and 0xFF, chunk14 zero padded.
  * seq increments per packet, starting at 1.
+ *
+ * Chunk numbering depends on the MCU firmware. Septekon 1.0.9u1 reads the
+ * password, language and region chunks numbered from 0 (oneBased = false).
+ * Stock 1.0.6u7, as on Wansview A1 / ZRT cameras, reads only the 1-based SSID
+ * chunk from that layout and leaves the rest empty ("word[] language[]
+ * region[]", then "ble smart cfg err(0xF6)"), so the default numbers every
+ * field from 1.
  */
 object AtbmSmartConfig {
 
@@ -28,9 +35,11 @@ object AtbmSmartConfig {
         psk: String,
         language: String = "en",
         region: String = "US",
-        ssidIdxBase: Int = 1,
-        pwdIdxBase: Int = 0,
+        oneBased: Boolean = true,
     ): List<ByteArray> {
+        val ssidIdxBase = 1
+        val pwdIdxBase = if (oneBased) 1 else 0
+        val extraIdxBase = if (oneBased) 1 else 0
         val frames = ArrayList<ByteArray>()
         var seq = 1
 
@@ -50,10 +59,10 @@ object AtbmSmartConfig {
         }
         seq += fieldPacketCount(psk.toByteArray(Charsets.UTF_8))
 
-        for (f in fieldPackets(seq, language.toByteArray(Charsets.UTF_8), 4, 0)) frames += f
+        for (f in fieldPackets(seq, language.toByteArray(Charsets.UTF_8), 4, extraIdxBase)) frames += f
         seq += fieldPacketCount(language.toByteArray(Charsets.UTF_8))
 
-        for (f in fieldPackets(seq, region.toByteArray(Charsets.UTF_8), 5, 0)) frames += f
+        for (f in fieldPackets(seq, region.toByteArray(Charsets.UTF_8), 5, extraIdxBase)) frames += f
         seq += fieldPacketCount(region.toByteArray(Charsets.UTF_8))
 
         frames += byteArrayOf(1, seq.toByte(), 0, 0xEE.toByte())

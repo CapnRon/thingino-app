@@ -96,7 +96,7 @@ class AtbmBleProvisioner(private val context: Context) {
 
     fun provision(address: String, ssid: String, psk: String,
                   language: String = "en", region: String = "US",
-                  l: Listener) {
+                  oneBased: Boolean = true, l: Listener) {
         listener = l
         done = false
         stopScan()
@@ -111,7 +111,7 @@ class AtbmBleProvisioner(private val context: Context) {
             finish(false, "invalid address")
             return
         }
-        frames = AtbmSmartConfig.buildFrames(ssid, psk, language, region)
+        frames = AtbmSmartConfig.buildFrames(ssid, psk, language, region, oneBased)
         index = 0
         acks = 0
         connected = false

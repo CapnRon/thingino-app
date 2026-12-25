@@ -7,31 +7,54 @@ class AtbmSmartConfigTest {
 
     private fun hex(b: ByteArray) = b.joinToString(" ") { "%02x".format(it) }
 
-    /** Frames captured from a working provision on an ATBM6461 (1.0.9u1). */
+    private fun check(golden: List<String>, frames: List<ByteArray>) {
+        assertEquals(golden.size, frames.size)
+        frames.forEachIndexed { i, f -> assertEquals("frame ${i + 1}", golden[i], hex(f)) }
+    }
+
+    /**
+     * Septekon MCU 1.0.9u1 layout (0-based password/language/region chunks),
+     * the layout verified on hardware. Made-up credentials: the language and
+     * region frames are byte-identical to that hardware capture.
+     */
     @Test
-    fun matchesHardwareCapture() {
-        val golden = listOf(
+    fun zeroBasedLayout() = check(
+        listOf(
             "00 01 00 11",
-            "01 02 cf 01 09 01 6e 69 67 68 74 68 61 77 6b",
+            "01 02 0f 01 07 01 74 65 73 74 6e 65 74",
             "00 03 00 02",
             "01 04 e4 02 0a 00 74 65 73 74 70 61 73 73 31 32",
             "01 05 d5 04 02 00 65 6e",
             "01 06 aa 05 02 00 55 53",
             "01 07 00 ee",
-        )
-        val frames = AtbmSmartConfig.buildFrames("nighthawk", "testpass12")
-        assertEquals(golden.size, frames.size)
-        frames.forEachIndexed { i, f ->
-            assertEquals("frame ${i + 1}", golden[i], hex(f))
-        }
-    }
+        ),
+        AtbmSmartConfig.buildFrames("testnet", "testpass12", oneBased = false),
+    )
+
+    /** Stock MCU 1.0.6u7 layout (every chunk numbered from 1), the default. */
+    @Test
+    fun oneBasedLayout() = check(
+        listOf(
+            "00 01 00 11",
+            "01 02 0f 01 07 01 74 65 73 74 6e 65 74",
+            "00 03 00 02",
+            "01 04 e5 02 0a 01 74 65 73 74 70 61 73 73 31 32",
+            "01 05 d6 04 02 01 65 6e",
+            "01 06 ab 05 02 01 55 53",
+            "01 07 00 ee",
+        ),
+        AtbmSmartConfig.buildFrames("testnet", "testpass12"),
+    )
 
     @Test
     fun chunksLongFields() {
-        val frames = AtbmSmartConfig.buildFrames("abcdefghijklmnopqrst", "abcdefghijklmnopqrst")
-        val ssid = frames.filter { it.size > 4 && it[3] == 1.toByte() }
-        val pwd = frames.filter { it.size > 4 && it[3] == 2.toByte() }
-        assertEquals(listOf(1, 2), ssid.map { it[5].toInt() })
-        assertEquals(listOf(0, 1), pwd.map { it[5].toInt() })
+        for (oneBased in listOf(false, true)) {
+            val frames = AtbmSmartConfig.buildFrames(
+                "abcdefghijklmnopqrst", "abcdefghijklmnopqrst", oneBased = oneBased)
+            val ssid = frames.filter { it.size > 4 && it[3] == 1.toByte() }
+            val pwd = frames.filter { it.size > 4 && it[3] == 2.toByte() }
+            assertEquals(listOf(1, 2), ssid.map { it[5].toInt() })
+            assertEquals(if (oneBased) listOf(1, 2) else listOf(0, 1), pwd.map { it[5].toInt() })
+        }
     }
 }
