@@ -5,10 +5,12 @@ plugins {
 
 // Version from the latest tag, same derivation thingino-dfu uses. stderr is
 // deliberately not captured, so git's "fatal: no names found" on a tagless or
-// shallow checkout cannot become the version.
+// shallow checkout cannot become the version. Only v<number> tags count, so a
+// build or release tag (e.g. atbm-ble-app-N) on the same commit cannot hide
+// the version and drop the build to the 0.1.0 fallback.
 val computedVersionName: String = run {
     try {
-        val p = ProcessBuilder("git", "describe", "--tags", "--abbrev=0")
+        val p = ProcessBuilder("git", "describe", "--tags", "--abbrev=0", "--match", "v[0-9]*")
             .directory(rootProject.projectDir)
             .start()
         val out = p.inputStream.bufferedReader().readText().trim()
